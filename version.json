@@ -1,8 +1,8 @@
 {
   "version": "2.1.0",
   "asset": "LaunchForge.exe",
-  "size": 40551494,
-  "sha256": "2d3a657658db9d49141db8249d1eee4a2ab7678520fc49cc214a6fd6fe0599e3",
+  "size": 40552215,
+  "sha256": "c43039904c51011cf7b343d69db936e7cf5512a4e9cfb3a152ce84e086b73487",
   "notes": "新增检查更新与自动升级",
   "date": "2026-12-02",
   "page": "https://github.com/Agoni-UI/launchforge/releases/latest"

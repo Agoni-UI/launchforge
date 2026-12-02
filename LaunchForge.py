@@ -65,6 +65,19 @@ UPDATE_BASE = os.environ.get(
 VERSION_URL = UPDATE_BASE + "version.json"
 RELEASE_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 
+
+def update_bases():
+    """更新源列表，按顺序尝试；第一个能连上的就用它。"""
+    env = os.environ.get("LAUNCHFORGE_UPDATE_BASE")
+    if env:
+        return [env]
+    tail = f"https://github.com/{UPDATE_REPO}/releases/latest/download/"
+    return [
+        tail,
+        "https://ghfast.top/" + tail,
+        "https://gh-proxy.com/" + tail,
+    ]
+
 CREATE_NO_WINDOW = 0x08000000
 IS_WIN = sys.platform == "win32"
 
@@ -1865,12 +1878,18 @@ class MainWindow(QMainWindow):
             self.status.showMessage("正在检查更新…", 3000)
 
         def work():
-            try:
-                info = fetch_json(VERSION_URL, timeout=8)
-            except Exception as exc:
-                QTimer.singleShot(0, lambda: self._update_failed(silent, exc))
+            info, base, err = None, "", "没有可用的更新源"
+            for candidate in update_bases():
+                try:
+                    info = fetch_json(candidate + "version.json", timeout=8)
+                    base = candidate
+                    break
+                except Exception as exc:
+                    err = exc
+            if info is None:
+                QTimer.singleShot(0, lambda: self._update_failed(silent, err))
                 return
-            QTimer.singleShot(0, lambda: self._update_checked(info, silent))
+            QTimer.singleShot(0, lambda: self._update_checked(info, base, silent))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1885,8 +1904,9 @@ class MainWindow(QMainWindow):
             f"连不上更新服务器：\n{exc}\n\n更新地址：\n{VERSION_URL}",
         )
 
-    def _update_checked(self, info, silent):
+    def _update_checked(self, info, base, silent):
         self._checking = False
+        self._update_base = base
         latest = str(info.get("version") or "").strip()
         if not latest:
             if not silent:
@@ -1933,7 +1953,7 @@ class MainWindow(QMainWindow):
             return
 
         asset = info.get("asset") or "LaunchForge.exe"
-        url = info.get("url") or (UPDATE_BASE + asset)
+        url = info.get("url") or ((self._update_base or UPDATE_BASE) + asset)
         dest = os.path.join(tempfile.gettempdir(), "LaunchForge_update.exe")
         try:
             if os.path.exists(dest):

@@ -44,6 +44,7 @@
 · 更新地址：
     https://github.com/Agoni-UI/launchforge/releases/latest/download/version.json
   这是固定地址，以后发多少版都不用改。
+· 主地址连不上时会自动换镜像（ghfast / gh-proxy）再试，国内网络也能更新。
 
 【安全设定】
 · 关闭所有程序前一定弹确认框，列表里能看到每个程序的 PID；
