@@ -67,7 +67,7 @@ https://github.com/Agoni-UI/launchforge/releases/latest/download/LaunchForge.exe
 ## 手动打包
 
 ```powershell
-D:\Python\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon "logo.ico" `
+D:\软件设计\python\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon "logo.ico" `
   --name "一键启停" --add-data "logo.ico;." --add-data "check.png;." --add-data "dash.png;." `
   --hidden-import win32com.client --hidden-import pythoncom --hidden-import win32api `
   --hidden-import pynput.keyboard --hidden-import pynput.mouse LaunchForge.py

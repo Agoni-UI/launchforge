@@ -22,7 +22,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 $repo = "Agoni-UI/launchforge"
-$python = "D:\Python\python.exe"
+$python = "D:\软件设计\python\python.exe"
 
 # ---------- 1. 版本号 ----------
 $src = Join-Path $root "LaunchForge.py"
