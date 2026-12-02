@@ -60,7 +60,7 @@
 · 配置、方案、宏都存在：%LOCALAPPDATA%\LaunchForge\config.json
 
 【重新打包】
-  D:\软件设计\python\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon "logo.ico" --name "一键启停" --add-data "logo.ico;." --add-data "check.png;." --add-data "dash.png;." --hidden-import win32com.client --hidden-import pythoncom --hidden-import win32api --hidden-import pynput.keyboard --hidden-import pynput.mouse LaunchForge.py
+  D:\software\python\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon "logo.ico" --name "一键启停" --add-data "logo.ico;." --add-data "check.png;." --add-data "dash.png;." --hidden-import win32com.client --hidden-import pythoncom --hidden-import win32api --hidden-import pynput.keyboard --hidden-import pynput.mouse LaunchForge.py
   （PyInstaller 参数别用 ^ 续行，在 PowerShell 里会解析失败）
 
 【发版（作者自己用）】
