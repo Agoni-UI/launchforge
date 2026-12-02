@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version,
     [string]$Notes = "",
     [switch]$Push,
@@ -22,7 +22,14 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 $repo = "Agoni-UI/launchforge"
-$python = "D:\软件设计\python\python.exe"
+$pythonDir = "D:\软件设计\python"
+# PyInstaller 的 Qt 钩子用 8 位编码读路径，中文目录会变成 ????，所以打包走英文短路径
+$buildLink = "D:\pyb"
+if (-not (Test-Path -LiteralPath "$buildLink\python.exe")) {
+    if (Test-Path -LiteralPath $buildLink) { cmd /c rmdir "$buildLink" | Out-Null }
+    cmd /c mklink /J "$buildLink" "$pythonDir" | Out-Null
+}
+$python = "$buildLink\python.exe"
 
 # ---------- 1. 版本号 ----------
 $src = Join-Path $root "LaunchForge.py"
@@ -51,6 +58,7 @@ if (-not $SkipBuild) {
         --hidden-import pynput.keyboard --hidden-import pynput.mouse `
         "LaunchForge.py"
     if ($LASTEXITCODE -ne 0) { throw "打包失败" }
+    cmd /c rmdir "$buildLink" | Out-Null    # 打包用完就拆掉临时短路径
 }
 if (-not (Test-Path $distExe)) { throw "找不到 $distExe，先去掉 -SkipBuild 重新打包" }
 

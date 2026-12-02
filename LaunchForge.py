@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 一键启停 · LaunchForge
 把「一键多启」的预设启动能力，与「关闭应用程序」的批量关停能力，合并成一个桌面工具。
@@ -54,7 +54,7 @@ from PyQt5.QtWidgets import (
 
 APP_NAME = "一键启停"
 APP_SUBTITLE = "预设启动 · 批量关停"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 # ---- 更新通道：GitHub Releases 的 latest/download 固定路径 ----
 UPDATE_REPO = "Agoni-UI/launchforge"
@@ -65,18 +65,80 @@ UPDATE_BASE = os.environ.get(
 VERSION_URL = UPDATE_BASE + "version.json"
 RELEASE_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 
+# 上一次检查更新时连通的源，下次优先用它（省掉重新试错的时间）
+PREFERRED_UPDATE_BASE = ""
+HTTP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    f"(KHTML, like Gecko) LaunchForge/{VERSION}"
+)
+
 
 def update_bases():
-    """更新源列表，按顺序尝试；第一个能连上的就用它。"""
+    """能同时提供 version.json 与 exe 的源（GitHub Releases 路径）。"""
     env = os.environ.get("LAUNCHFORGE_UPDATE_BASE")
     if env:
         return [env]
     tail = f"https://github.com/{UPDATE_REPO}/releases/latest/download/"
-    return [
-        tail,
-        "https://ghfast.top/" + tail,
+    bases = [
         "https://gh-proxy.com/" + tail,
+        "https://ghfast.top/" + tail,
+        tail,
+        "https://ghproxy.net/" + tail,
     ]
+    if PREFERRED_UPDATE_BASE and PREFERRED_UPDATE_BASE in bases:
+        bases.remove(PREFERRED_UPDATE_BASE)
+        bases.insert(0, PREFERRED_UPDATE_BASE)
+    return bases
+
+
+def version_json_bases():
+    """只用来取 version.json 的补充 CDN 源（可能带缓存，仅作兜底）。"""
+    if os.environ.get("LAUNCHFORGE_UPDATE_BASE"):
+        return []
+    head = f"https://fastly.jsdelivr.net/gh/{UPDATE_REPO}@main/version.json"
+    return [head, head.replace("fastly.", "gcore.")]
+
+
+def fetch_version_info(bases=None, timeout=6, extra_bases=None):
+    """并发探测所有源，取版本号最高的那份，避免 CDN 缓存导致漏更新。"""
+    bases = list(bases or update_bases())
+    extra = list(extra_bases if extra_bases is not None else version_json_bases())
+    targets = [(b, b + "version.json") for b in bases] + [(None, u) for u in extra]
+    results = []
+    lock = threading.Lock()
+
+    def probe(base, url):
+        try:
+            info = fetch_json(url, timeout=timeout)
+        except Exception:
+            info = None
+        with lock:
+            results.append((base, info))
+
+    for base, url in targets:
+        threading.Thread(target=probe, args=(base, url), daemon=True).start()
+
+    deadline = time.time() + timeout + 1
+    while time.time() < deadline:
+        with lock:
+            got = [r for r in results if r[1] is not None]
+            done = len(results) >= len(targets)
+        if got or done:
+            break
+        time.sleep(0.05)
+
+    with lock:
+        got = [r for r in results if r[1] is not None]
+    if not got:
+        raise RuntimeError("所有更新源都无法连接")
+    best_base, best_info = got[0]
+    for base, info in got[1:]:
+        if parse_version(str(info.get("version") or "")) > parse_version(
+            str(best_info.get("version") or "")
+        ):
+            best_base, best_info = base, info
+    # CDN 源下不了 exe，回落到 GitHub 源
+    return best_info, (best_base or update_bases()[0])
 
 CREATE_NO_WINDOW = 0x08000000
 IS_WIN = sys.platform == "win32"
@@ -692,7 +754,7 @@ def parse_version(text):
 
 
 def fetch_json(url, timeout=10):
-    req = urllib.request.Request(url, headers={"User-Agent": f"LaunchForge/{VERSION}"})
+    req = urllib.request.Request(url, headers={"User-Agent": HTTP_UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "ignore"))
 
@@ -710,7 +772,7 @@ class DownloadWorker(QThread):
 
     def run(self):
         try:
-            req = urllib.request.Request(self.url, headers={"User-Agent": f"LaunchForge/{VERSION}"})
+            req = urllib.request.Request(self.url, headers={"User-Agent": HTTP_UA})
             with urllib.request.urlopen(req, timeout=30) as resp, open(self.dest, "wb") as f:
                 total = int(resp.headers.get("Content-Length") or 0)
                 got = 0
@@ -1872,22 +1934,18 @@ class MainWindow(QMainWindow):
     # ---------------- 检查更新 ---------------- #
     def check_update(self, silent=False):
         if getattr(self, "_checking", False):
+            if not silent:
+                self.status.showMessage("正在检查更新，请稍候…", 4000)
             return
         self._checking = True
         if not silent:
-            self.status.showMessage("正在检查更新…", 3000)
+            self.status.showMessage("正在检查更新…")   # 不自动消失，出结果再清
 
         def work():
-            info, base, err = None, "", "没有可用的更新源"
-            for candidate in update_bases():
-                try:
-                    info = fetch_json(candidate + "version.json", timeout=8)
-                    base = candidate
-                    break
-                except Exception as exc:
-                    err = exc
-            if info is None:
-                QTimer.singleShot(0, lambda: self._update_failed(silent, err))
+            try:
+                info, base = fetch_version_info()
+            except Exception as exc:
+                QTimer.singleShot(0, lambda: self._update_failed(silent, exc))
                 return
             QTimer.singleShot(0, lambda: self._update_checked(info, base, silent))
 
@@ -1895,6 +1953,7 @@ class MainWindow(QMainWindow):
 
     def _update_failed(self, silent, exc):
         self._checking = False
+        self.status.clearMessage()
         if silent:
             self.status.showMessage("检查更新失败，可稍后从菜单手动检查", 5000)
             return
@@ -1905,8 +1964,11 @@ class MainWindow(QMainWindow):
         )
 
     def _update_checked(self, info, base, silent):
+        global PREFERRED_UPDATE_BASE
         self._checking = False
+        self.status.clearMessage()
         self._update_base = base
+        PREFERRED_UPDATE_BASE = base
         latest = str(info.get("version") or "").strip()
         if not latest:
             if not silent:
@@ -2026,6 +2088,7 @@ class MainWindow(QMainWindow):
                 "auto_launch": self.auto_launch_enabled,
                 "confirm_kill_all": self.confirm_kill_all,
                 "auto_check_update": self.auto_check_update,
+                "update_base": PREFERRED_UPDATE_BASE,
                 "whitelist": self.whitelist,
             },
             "global_macro": self.global_macro,
@@ -2039,6 +2102,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"配置保存失败：{exc}")
 
     def load_config(self):
+        global PREFERRED_UPDATE_BASE
         self.presets = {}
         self.current_preset_name = ""
         self.auto_launch_enabled = True
@@ -2065,6 +2129,7 @@ class MainWindow(QMainWindow):
                 self.auto_launch_enabled = bool(settings.get("auto_launch", True))
                 self.confirm_kill_all = bool(settings.get("confirm_kill_all", True))
                 self.auto_check_update = bool(settings.get("auto_check_update", True))
+                PREFERRED_UPDATE_BASE = str(settings.get("update_base") or "")
                 wl = settings.get("whitelist") or []
                 if wl:
                     self.whitelist = list(wl)
