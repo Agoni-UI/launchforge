@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 一键启停 · LaunchForge
 把「一键多启」的预设启动能力，与「关闭应用程序」的批量关停能力，合并成一个桌面工具。
@@ -756,7 +756,8 @@ def parse_version(text):
 def fetch_json(url, timeout=10):
     req = urllib.request.Request(url, headers={"User-Agent": HTTP_UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "ignore"))
+        # utf-8-sig：容忍带 BOM 的 json（Windows 记事本/PowerShell 写出来常带 BOM）
+        return json.loads(resp.read().decode("utf-8-sig", "ignore"))
 
 
 class DownloadWorker(QThread):

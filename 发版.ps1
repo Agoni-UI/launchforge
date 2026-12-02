@@ -45,7 +45,7 @@ if (-not $Version) {
 Write-Host "版本：$cur -> $Version" -ForegroundColor Cyan
 
 $text = $text -replace '(?m)^VERSION\s*=\s*"[^"]+"', "VERSION = `"$Version`""
-Set-Content -LiteralPath $src -Value $text -Encoding utf8 -NoNewline
+[System.IO.File]::WriteAllText($src, $text, (New-Object System.Text.UTF8Encoding($false)))
 
 # ---------- 2. 打包 ----------
 $distExe = Join-Path $root "dist\一键启停.exe"
@@ -87,7 +87,9 @@ $info = [ordered]@{
     page    = "https://github.com/$repo/releases/latest"
 }
 $jsonPath = Join-Path $rel "version.json"
-$info | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $jsonPath -Encoding utf8
+$jsonText = $info | ConvertTo-Json -Depth 4
+# 必须写成不带 BOM 的 UTF-8，否则程序 json.loads 解析失败
+[System.IO.File]::WriteAllText($jsonPath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item -LiteralPath $jsonPath -Destination (Join-Path $root "version.json") -Force
 
 Write-Host ""
@@ -116,8 +118,11 @@ $tag = "v$Version"
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if ($gh) {
     $exists = $false
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"        # gh 报 release not found 会走 stderr，别让它中断脚本
     gh release view $tag 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { $exists = $true }
+    $ErrorActionPreference = $eap
     if ($exists) {
         Write-Host "Release $tag 已存在，覆盖上传资产…" -ForegroundColor Cyan
         gh release upload $tag $assetPath $jsonPath --clobber
