@@ -99,38 +99,59 @@ def version_json_bases():
     return [head, head.replace("fastly.", "gcore.")]
 
 
-def fetch_version_info(bases=None, timeout=6, extra_bases=None):
-    """并发探测所有源，取版本号最高的那份，避免 CDN 缓存导致漏更新。"""
+def fetch_version_info(bases=None, timeout=6, extra_bases=None, soft_cap=1.5):
+    """并发探测所有源，取版本号最高的那份。
+
+    不再"谁先回就用谁"：CDN 缓存常常先回但版本旧，所以统一等到 soft_cap 秒
+    或全部返回，再比较版本号；若最高版本只来自 CDN，再把没回的源补探一次。
+    """
     bases = list(bases or update_bases())
     extra = list(extra_bases if extra_bases is not None else version_json_bases())
     targets = [(b, b + "version.json") for b in bases] + [(None, u) for u in extra]
-    results = []
     lock = threading.Lock()
+    state = {}
 
-    def probe(base, url):
+    def probe(slot, tmo):
+        info = None
         try:
-            info = fetch_json(url, timeout=timeout)
+            info = fetch_json(targets[slot][1], timeout=tmo)
         except Exception:
             info = None
         with lock:
-            results.append((base, info))
+            state[slot] = info
 
-    for base, url in targets:
-        threading.Thread(target=probe, args=(base, url), daemon=True).start()
-
-    deadline = time.time() + timeout + 1
-    while time.time() < deadline:
+    def wait_round(slots, tmo):
         with lock:
-            got = [r for r in results if r[1] is not None]
-            done = len(results) >= len(targets)
-        if got or done:
-            break
-        time.sleep(0.05)
+            for s in slots:
+                state.pop(s, None)
+        for s in slots:
+            threading.Thread(target=probe, args=(s, tmo), daemon=True).start()
+        start = time.time()
+        while time.time() - start < tmo + 1:
+            with lock:
+                finished = [s for s in slots if s in state]
+                ok = [s for s in finished if state[s] is not None]
+            if len(finished) >= len(slots) or (ok and time.time() - start >= soft_cap):
+                break
+            time.sleep(0.05)
+
+    slots = list(range(len(targets)))
+    wait_round(slots, timeout)
 
     with lock:
-        got = [r for r in results if r[1] is not None]
-    if not got:
+        ok = [s for s in slots if state.get(s)]
+        miss = [s for s in slots if not state.get(s)]
+    # 只拿到 CDN 的结果（可能缓存旧版本）时，把没回的源再补探一次
+    if ok and miss and all(targets[s][0] is None for s in ok):
+        wait_round(miss, min(timeout, 4))
+        with lock:
+            ok = [s for s in slots if state.get(s)]
+
+    if not ok:
         raise RuntimeError("所有更新源都无法连接")
+
+    with lock:
+        got = [(targets[s][0], state[s]) for s in slots if state.get(s)]
     best_base, best_info = got[0]
     for base, info in got[1:]:
         if parse_version(str(info.get("version") or "")) > parse_version(

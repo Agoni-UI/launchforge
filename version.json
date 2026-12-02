@@ -1,8 +1,8 @@
 {
     "version":  "2.1.1",
     "asset":  "LaunchForge.exe",
-    "size":  40553324,
-    "sha256":  "87ddf743d931e86c67956fda62ae0b6263b8cf7885aae4279bf7e9d53f281ab8",
+    "size":  40554738,
+    "sha256":  "f548e0864838db4550bcd0825fb70fa1c996949d78269cf6dd9261a12ae0656b",
     "notes":  "修复检查更新长时间无响应：多源并发探测、状态栏持续提示、记住可用源",
     "date":  "2026-12-02",
     "page":  "https://github.com/Agoni-UI/launchforge/releases/latest"
