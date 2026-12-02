@@ -1,4 +1,4 @@
-一键启停 · LaunchForge 2.0
+一键启停 · LaunchForge 2.1.0
 ========================================
 
 【它能干什么】
@@ -31,6 +31,20 @@
 5. 总宏（可选）
    · 录制一段鼠标操作，启动完成后自动播放，适合每天重复的固定点击。
 
+【检查更新 / 升级】
+· 程序启动 2 秒后会静默去 GitHub 查一次版本，有新版会弹窗：
+  当前版本 → 新版本 + 更新说明，三个按钮：
+    「立即更新」  自动下载、校验、替换、重启，全程不用手动操作
+    「打开发布页」改用浏览器去下载
+    「以后再说」  先跳过，下次启动还会提示
+· 安装包下载到临时目录，会做 SHA256 校验，对不上就中止，不会装坏。
+· 替换方式：新文件覆盖旧 exe 后自动重启，配置和方案都在 %LOCALAPPDATA%，
+  升级不会丢数据。
+· 想手动查：菜单「设置 → 检查更新…」。
+· 更新地址：
+    https://github.com/Agoni-UI/launchforge/releases/latest/download/version.json
+  这是固定地址，以后发多少版都不用改。
+
 【安全设定】
 · 关闭所有程序前一定弹确认框，列表里能看到每个程序的 PID；
 · 系统外壳（explorer、dwm、输入法等）和豆包在保护名单里，不会被误杀；
@@ -45,5 +59,11 @@
 · 配置、方案、宏都存在：%LOCALAPPDATA%\LaunchForge\config.json
 
 【重新打包】
-  D:\Python\python.exe -m PyInstaller --noconfirm --onefile --windowed ^
-      --icon logo.ico --name "一键启停" --add-data "logo.ico;." LaunchForge.py
+  D:\Python\python.exe -m PyInstaller --noconfirm --onefile --windowed --icon "logo.ico" --name "一键启停" --add-data "logo.ico;." --add-data "check.png;." --add-data "dash.png;." --hidden-import win32com.client --hidden-import pythoncom --hidden-import win32api --hidden-import pynput.keyboard --hidden-import pynput.mouse LaunchForge.py
+  （PyInstaller 参数别用 ^ 续行，在 PowerShell 里会解析失败）
+
+【发版（作者自己用）】
+  仓库：E:\工程文件\github\launchforge
+  源地址：https://github.com/Agoni-UI/launchforge
+  双击仓库里的 发版.ps1，按提示输入新版本号即可：
+  它会改源码版本号 → 打包 → 算 SHA256 → 生成 version.json → 建 Release 上传。

@@ -12,14 +12,17 @@
 import csv
 import ctypes
 import getpass
+import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from ctypes import wintypes
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
@@ -42,6 +45,7 @@ from PyQt5.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -50,7 +54,16 @@ from PyQt5.QtWidgets import (
 
 APP_NAME = "一键启停"
 APP_SUBTITLE = "预设启动 · 批量关停"
-VERSION = "2.0"
+VERSION = "2.1.0"
+
+# ---- 更新通道：GitHub Releases 的 latest/download 固定路径 ----
+UPDATE_REPO = "Agoni-UI/launchforge"
+UPDATE_BASE = os.environ.get(
+    "LAUNCHFORGE_UPDATE_BASE",
+    f"https://github.com/{UPDATE_REPO}/releases/latest/download/",
+)
+VERSION_URL = UPDATE_BASE + "version.json"
+RELEASE_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 
 CREATE_NO_WINDOW = 0x08000000
 IS_WIN = sys.platform == "win32"
@@ -653,6 +666,114 @@ def play_macro(macro):
 
 
 # --------------------------------------------------------------------------- #
+# 检查更新
+# --------------------------------------------------------------------------- #
+def parse_version(text):
+    parts = []
+    for chunk in str(text or "").replace("-", ".").replace("_", ".").split("."):
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def fetch_json(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": f"LaunchForge/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "ignore"))
+
+
+class DownloadWorker(QThread):
+    progress = pyqtSignal(int, int)
+    failed = pyqtSignal(str)
+    finished_ok = pyqtSignal(str)
+
+    def __init__(self, url, dest, expect_sha="", parent=None):
+        super().__init__(parent)
+        self.url = url
+        self.dest = dest
+        self.expect_sha = (expect_sha or "").lower()
+
+    def run(self):
+        try:
+            req = urllib.request.Request(self.url, headers={"User-Agent": f"LaunchForge/{VERSION}"})
+            with urllib.request.urlopen(req, timeout=30) as resp, open(self.dest, "wb") as f:
+                total = int(resp.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    self.progress.emit(got, total)
+        except Exception as exc:
+            self.failed.emit(f"下载失败：{exc}")
+            return
+
+        if self.expect_sha:
+            digest = hashlib.sha256()
+            try:
+                with open(self.dest, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        digest.update(chunk)
+            except Exception as exc:
+                self.failed.emit(f"读取下载文件失败：{exc}")
+                return
+            if digest.hexdigest().lower() != self.expect_sha:
+                self.failed.emit("校验失败：文件不完整或被改动，已放弃安装。")
+                return
+        self.finished_ok.emit(self.dest)
+
+
+def apply_update(new_file, exe=None, pid=None):
+    """用批处理等待目标进程退出，再替换 exe 并重启。成功返回 True。"""
+    if exe is None:
+        if not getattr(sys, "frozen", False):
+            return False
+        exe = os.path.abspath(sys.executable)
+    if pid is None:
+        pid = os.getpid()
+    exe = os.path.abspath(exe)
+    bat = os.path.join(tempfile.gettempdir(), f"launchforge_update_{pid}.bat")
+    lines = [
+        "@echo off",
+        "setlocal enabledelayedexpansion",
+        "chcp 936 >nul",
+        ":wait",
+        f'tasklist /fi "PID eq {pid}" | findstr /i "{pid}" >nul',
+        "if not errorlevel 1 (",
+        "  timeout /t 1 /nobreak >nul",
+        "  goto wait",
+        ")",
+        "timeout /t 1 /nobreak >nul",
+        "set /a tries=0",
+        ":mv",
+        f'move /y "{new_file}" "{exe}" >nul 2>&1',
+        "if not errorlevel 1 goto ok",
+        "set /a tries+=1",
+        "if !tries! lss 20 (",
+        "  timeout /t 1 /nobreak >nul",
+        "  goto mv",
+        ")",
+        'echo update failed > "%TEMP%\\launchforge_update.err"',
+        "goto end",
+        ":ok",
+        f'start "" "{exe}"',
+        ":end",
+        'del "%~f0"',
+    ]
+    try:
+        with open(bat, "w", encoding="gbk", errors="ignore") as f:
+            f.write("\r\n".join(lines) + "\r\n")
+        subprocess.Popen(["cmd", "/c", bat], creationflags=CREATE_NO_WINDOW, close_fds=True)
+        return True
+    except Exception:
+        return False
+
+
+# --------------------------------------------------------------------------- #
 # 关闭所有程序：确认对话框
 # --------------------------------------------------------------------------- #
 class KillAllDialog(QDialog):
@@ -1031,6 +1152,7 @@ class MainWindow(QMainWindow):
         self.launched = []           # (proc, resolved, preset, extra_pids)
         self.auto_launch_enabled = True
         self.confirm_kill_all = True
+        self.auto_check_update = True
         self.global_macro = []
         self.whitelist = list(DEFAULT_WHITELIST)
         self.aliases = {k: list(v) for k, v in DEFAULT_ALIASES.items()}
@@ -1053,6 +1175,8 @@ class MainWindow(QMainWindow):
         self.save_config()
         if self.auto_launch_enabled:
             QTimer.singleShot(400, self.auto_launch)
+        if self.auto_check_update:
+            QTimer.singleShot(2500, lambda: self.check_update(silent=True))
 
     # ---------------- UI ---------------- #
     def build_ui(self):
@@ -1068,6 +1192,7 @@ class MainWindow(QMainWindow):
         self.act_confirm.triggered.connect(self.on_toggle_confirm)
         m.addAction(self.act_confirm)
         m.addSeparator()
+        m.addAction(QAction("检查更新…", self, triggered=lambda: self.check_update(silent=False)))
         m.addAction(QAction("编辑保护名单…", self, triggered=self.edit_whitelist))
         m.addAction(QAction("打开配置文件夹", self, triggered=self.open_config_dir))
         m.addSeparator()
@@ -1723,12 +1848,150 @@ class MainWindow(QMainWindow):
             f"关于 {APP_NAME}",
             f"{APP_NAME} · LaunchForge v{VERSION}\n\n"
             "预设方案一键启动多个程序，收工时一键全部关停。\n"
+            f"更新来源：github.com/{UPDATE_REPO}\n"
             f"配置文件：{CONFIG_FILE}",
         )
 
     def auto_launch(self):
         if self.current_preset_name and self.presets.get(self.current_preset_name):
             self.launch_all()
+
+    # ---------------- 检查更新 ---------------- #
+    def check_update(self, silent=False):
+        if getattr(self, "_checking", False):
+            return
+        self._checking = True
+        if not silent:
+            self.status.showMessage("正在检查更新…", 3000)
+
+        def work():
+            try:
+                info = fetch_json(VERSION_URL, timeout=8)
+            except Exception as exc:
+                QTimer.singleShot(0, lambda: self._update_failed(silent, exc))
+                return
+            QTimer.singleShot(0, lambda: self._update_checked(info, silent))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_failed(self, silent, exc):
+        self._checking = False
+        if silent:
+            self.status.showMessage("检查更新失败，可稍后从菜单手动检查", 5000)
+            return
+        QMessageBox.warning(
+            self,
+            "检查更新",
+            f"连不上更新服务器：\n{exc}\n\n更新地址：\n{VERSION_URL}",
+        )
+
+    def _update_checked(self, info, silent):
+        self._checking = False
+        latest = str(info.get("version") or "").strip()
+        if not latest:
+            if not silent:
+                QMessageBox.warning(self, "检查更新", "更新信息格式不对，缺少 version 字段。")
+            return
+        if parse_version(latest) <= parse_version(VERSION):
+            if not silent:
+                QMessageBox.information(self, "检查更新", f"当前已是最新版本 {VERSION}。")
+            return
+        self._prompt_update(latest, info)
+
+    def _prompt_update(self, latest, info):
+        notes = str(info.get("notes") or "").strip()
+        box = QMessageBox(self)
+        box.setWindowTitle("发现新版本")
+        box.setIcon(QMessageBox.Information)
+        box.setText(f"有新版本：{VERSION} → {latest}")
+        if notes:
+            box.setInformativeText(notes)
+        btn_now = box.addButton("立即更新", QMessageBox.AcceptRole)
+        btn_page = box.addButton("打开发布页", QMessageBox.ActionRole)
+        box.addButton("以后再说", QMessageBox.RejectRole)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is btn_now:
+            self.start_download(info)
+        elif clicked is btn_page:
+            try:
+                os.startfile(RELEASE_PAGE)
+            except Exception:
+                pass
+
+    def start_download(self, info):
+        if not getattr(sys, "frozen", False):
+            QMessageBox.information(
+                self,
+                "开发模式",
+                "当前是源码运行，无法自动替换 exe。\n会打开下载页，手动替换即可。",
+            )
+            try:
+                os.startfile(RELEASE_PAGE)
+            except Exception:
+                pass
+            return
+
+        asset = info.get("asset") or "LaunchForge.exe"
+        url = info.get("url") or (UPDATE_BASE + asset)
+        dest = os.path.join(tempfile.gettempdir(), "LaunchForge_update.exe")
+        try:
+            if os.path.exists(dest):
+                os.remove(dest)
+        except OSError:
+            pass
+
+        dlg = QProgressDialog("正在下载更新…", "取消", 0, 0, self)
+        dlg.setWindowTitle("更新中")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(380)
+
+        worker = DownloadWorker(url, dest, info.get("sha256", ""), self)
+        self._update_worker = worker
+        self._update_dlg = dlg
+
+        def on_progress(got, total):
+            if total:
+                dlg.setMaximum(total)
+                dlg.setValue(got)
+                dlg.setLabelText(f"正在下载 {got / 1048576:.1f} / {total / 1048576:.1f} MB")
+            else:
+                dlg.setLabelText(f"正在下载 {got / 1048576:.1f} MB")
+
+        def on_failed(msg):
+            dlg.reset()
+            dlg.close()
+            if QMessageBox.question(
+                self, "更新失败", f"{msg}\n\n要不要打开发布页手动下载？"
+            ) == QMessageBox.Yes:
+                try:
+                    os.startfile(RELEASE_PAGE)
+                except Exception:
+                    pass
+
+        def on_done(path):
+            dlg.reset()
+            dlg.close()
+            if apply_update(path):
+                self.save_config()
+                self.status.showMessage("更新就绪，程序即将重启…")
+                QTimer.singleShot(400, lambda: os._exit(0))
+            else:
+                QMessageBox.information(
+                    self,
+                    "需要手动替换",
+                    f"新版已下载到：\n{path}\n\n请关闭本程序后手动替换。",
+                )
+
+        worker.progress.connect(on_progress)
+        worker.failed.connect(on_failed)
+        worker.finished_ok.connect(on_done)
+        dlg.canceled.connect(lambda: worker.terminate())
+        worker.start()
+        dlg.show()
 
     # ---------------- 配置 ---------------- #
     def save_config(self):
@@ -1742,6 +2005,7 @@ class MainWindow(QMainWindow):
             "settings": {
                 "auto_launch": self.auto_launch_enabled,
                 "confirm_kill_all": self.confirm_kill_all,
+                "auto_check_update": self.auto_check_update,
                 "whitelist": self.whitelist,
             },
             "global_macro": self.global_macro,
@@ -1780,6 +2044,7 @@ class MainWindow(QMainWindow):
                 settings = data.get("settings") or {}
                 self.auto_launch_enabled = bool(settings.get("auto_launch", True))
                 self.confirm_kill_all = bool(settings.get("confirm_kill_all", True))
+                self.auto_check_update = bool(settings.get("auto_check_update", True))
                 wl = settings.get("whitelist") or []
                 if wl:
                     self.whitelist = list(wl)

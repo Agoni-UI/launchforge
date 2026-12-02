@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+*.spec
+release/
+一键启停.exe
+*.pyc
+.DS_Store
